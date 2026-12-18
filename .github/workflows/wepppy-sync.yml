@@ -18,8 +18,8 @@ jobs:
           master=$(git ls-remote --exit-code https://github.com/rogerlew/wepppy.git refs/heads/master | cut -f1)
           echo "Checking WEPPpy $master against Peridot $GITHUB_SHA"
           base="https://raw.githubusercontent.com/rogerlew/wepppy/$master/wepppy/topo/peridot"
-          curl --fail --silent --show-error "$base/release.json" -o release.json
-          if ! jq -e --arg sha "$GITHUB_SHA" '.source_commit == $sha' release.json; then
+          if ! curl --fail --silent --show-error "$base/release.json" -o release.json ||
+             ! jq -e --arg sha "$GITHUB_SHA" '.source_commit == $sha' release.json; then
             echo "::error::Refresh WEPPpy per docs/operations.md and rerun after integration."
             exit 1
           fi
