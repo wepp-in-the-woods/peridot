@@ -5,12 +5,6 @@ target/
 # Output of 'cargo package'
 *.crate
 
-# Logs produced by the 'cargo build'
-**/Cargo.lock
-
-# Uncomment if building an application
-# Cargo.lock
-
 # Environment files
 .env
 

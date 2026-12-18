@@ -114,18 +114,21 @@ Operational automation should combine process status with the post-run validatio
 
 ## Deployment Notes for WEPPpy
 
-After building release binaries, copy them into the WEPPpy Peridot binary directory expected by the deployment:
+Every commit requires a paired WEPPpy release, including documentation, tests and merge commits. The author owns this step. The crate version can stay the same across many changes, so matching behavior or version numbers cannot establish provenance.
+
+From a clean, committed Peridot checkout with the committed Cargo.lock, set WEPPPY to the WEPPpy task worktree and run the following commands.
 
 ```bash
-cp /workdir/peridot/target/release/abstract_watershed \
-   /workdir/wepppy/wepppy/topo/peridot/bin/
-cp /workdir/peridot/target/release/wbt_abstract_watershed \
-   /workdir/wepppy/wepppy/topo/peridot/bin/
-cp /workdir/peridot/target/release/sub_fields_abstraction \
-   /workdir/wepppy/wepppy/topo/peridot/bin/
+cargo test --target-dir target/release-check --release --locked --test wbt_bieger_width
+python3 "$WEPPPY/tools/peridot_release.py" install "$PWD"
+python3 "$WEPPPY/tools/peridot_release.py" check --source "$PWD"
 ```
 
-For Conda-specific binaries, use the deployment names expected by WEPPpy, for example `abstract_watershed.conda310.ub2404` and `wbt_abstract_watershed.conda310.ub2404`.
+Use a separate test target because this repository tracks two historical binaries in target/release. Never copy them into WEPPpy. The installer builds all four from source in a fresh target and records the Cargo.lock digest.
+
+Follow WEPPpy docs/dev-notes/peridot-release.md for container and generated-output checks. Commit all four executables and release.json together in WEPPpy. Include both commit IDs and validation evidence in the handoff. Repeat for the final main SHA after a merge. Report blocked publication explicitly.
+
+The read-only WEPPpy sync workflow checks the published WEPPpy master manifest on every main push. A failed check leaves the release open. After the paired update reaches master, rerun the check on current main. This workflow never writes to either repository.
 
 ## Escalation Boundaries
 
@@ -140,7 +143,7 @@ Escalate to a runtime package, not a docs-only patch, when any of these are requ
 
 ## Centroid projection release and existing runs
 
-The 2026-09-09 centroid correction replaces two-corner geographic interpolation in all metadata exports with per-point PROJ conversion. Rebuild and vendor `abstract_watershed`, `wbt_abstract_watershed`, and `sub_fields_abstraction` together. The integer pixel/corner convention and schemas are unchanged. Reuse the existing PROJ/GDAL runtime dependencies.
+The 2026-09-09 centroid correction replaces two-corner geographic interpolation in all metadata exports with per-point PROJ conversion. Use the complete WEPPpy release procedure above. The integer pixel/corner convention and schemas are unchanged. Reuse the existing PROJ/GDAL runtime dependencies.
 
 Saved run tables are not migrated by installing binaries. Before repairing a run, preserve the previous metadata and generated inputs, regenerate abstraction through the normal workflow, and rebuild dependent location-based inputs (including WEPP soil preparation). Compare exported longitude/latitude against the source raster affine transform plus an independent CRS transformation. A successful binary invocation alone does not repair existing model inputs.
 
