@@ -116,13 +116,15 @@ Operational automation should combine process status with the post-run validatio
 
 Every commit requires a paired WEPPpy release, including documentation, tests and merge commits. The author owns this step. The crate version can stay the same across many changes, so matching behavior or version numbers cannot establish provenance.
 
-From a clean, committed Peridot checkout with the release Cargo.lock available, set WEPPPY to the WEPPpy task worktree and run the following commands.
+From a clean, committed Peridot checkout with the committed Cargo.lock, set WEPPPY to the WEPPpy task worktree and run the following commands.
 
 ```bash
-cargo test --release --locked --test wbt_bieger_width
+cargo test --target-dir target/release-check --release --locked --test wbt_bieger_width
 python3 "$WEPPPY/tools/peridot_release.py" install "$PWD"
 python3 "$WEPPPY/tools/peridot_release.py" check --source "$PWD"
 ```
+
+Use a separate test target because this repository tracks two historical binaries in target/release. Never copy them into WEPPpy. The installer builds all four from source in a fresh target and records the Cargo.lock digest.
 
 Follow WEPPpy docs/dev-notes/peridot-release.md for container and generated-output checks. Commit all four executables and release.json together in WEPPpy. Include both commit IDs and validation evidence in the handoff. Repeat for the final main SHA after a merge. Report blocked publication explicitly.
 
