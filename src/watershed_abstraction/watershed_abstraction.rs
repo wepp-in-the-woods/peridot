@@ -19,11 +19,20 @@ use crate::watershed_abstraction::watershed_manifest::{
 use crate::wbt_netw::Link;
 
 pub trait LinkAttributes {
+    fn follows_topaz_d8() -> bool
+    where
+        Self: Sized,
+    {
+        false
+    }
     fn get_areaup(&self) -> f64;
     fn get_order(&self) -> i32;
 }
 
 impl LinkAttributes for ChannelNode {
+    fn follows_topaz_d8() -> bool {
+        true
+    }
     fn get_areaup(&self) -> f64 {
         self.areaup
     }
@@ -112,7 +121,7 @@ pub fn abstract_watershed(
     let (netw, network) = read_netw_tab("dem/topaz/NETW.TAB", &subwta).unwrap();
     let _ = write_network("watershed/network.txt", &network);
 
-    let channels: FlowpathCollection = walk_channels(
+    let channels: FlowpathCollection = try_walk_channels(
         &subwta,
         &subwta_indices,
         &relief,
@@ -121,7 +130,7 @@ pub fn abstract_watershed(
         &taspec,
         &netw,
         bieger2015_widths,
-    );
+    )?;
     let hillslopes: FlowpathCollection = abstract_subcatchments(
         &subwta,
         &subwta_indices,
@@ -135,10 +144,7 @@ pub fn abstract_watershed(
 
     let mut tasks: Vec<Box<dyn FnOnce() -> Result<()> + Send>> = vec![
         Box::new(|| channels.write_channel_slp("watershed/slope_files/channels.slp", max_points)),
-        Box::new(|| {
-            channels
-                .write_chn_metadata_to_parquet("watershed/channels.parquet", &subwta)
-        }),
+        Box::new(|| channels.write_chn_metadata_to_parquet("watershed/channels.parquet", &subwta)),
         Box::new(|| {
             hillslopes.write_slps(
                 "watershed/slope_files/hillslopes/",
@@ -147,10 +153,7 @@ pub fn abstract_watershed(
                 clip_hillslope_length,
             )
         }),
-        Box::new(|| {
-            hillslopes
-                .write_metadata_to_parquet("watershed/hillslopes.parquet", &subwta)
-        }),
+        Box::new(|| hillslopes.write_metadata_to_parquet("watershed/hillslopes.parquet", &subwta)),
         Box::new(|| channels.write_geojson(&subwta, "watershed/channels.geojson")),
     ];
 
@@ -169,10 +172,7 @@ pub fn abstract_watershed(
     // Flowpaths parquet export is memory-heavy; run it after the parallel pool to
     // reduce peak memory contention with other writers.
     if write_flowpaths {
-        hillslopes.write_subflows_metadata_to_parquet(
-            "watershed/flowpaths.parquet",
-            &subwta,
-        )?;
+        hillslopes.write_subflows_metadata_to_parquet("watershed/flowpaths.parquet", &subwta)?;
     }
 
     let mut tabular_outputs: Vec<TabularOutputSummary> = vec![
@@ -209,11 +209,12 @@ pub fn abstract_subcatchments(
     channels: &FlowpathCollection,
     write_flowpaths: bool,
 ) -> FlowpathCollection {
-    let topaz_ids: Vec<i32> = subwta_indices
+    let mut topaz_ids: Vec<i32> = subwta_indices
         .keys()
         .filter(|&&topaz_id| topaz_id % 10 != 4)
         .cloned()
         .collect();
+    topaz_ids.sort_unstable();
     let mut hillslope_abstractions: FlowpathCollection = FlowpathCollection {
         flowpaths: Vec::new(),
         subflows: if write_flowpaths {
@@ -285,6 +286,38 @@ pub fn walk_channels<T: LinkAttributes>(
 where
     T: LinkAttributes + Sync,
 {
+    try_walk_channels(
+        subwta,
+        subwta_indices,
+        relief,
+        flovec,
+        fvslop,
+        taspec,
+        netw,
+        bieger2015_widths,
+    )
+    .expect("invalid channel topology")
+}
+
+fn try_walk_channels<T: LinkAttributes>(
+    subwta: &Raster<i32>,
+    subwta_indices: &HashMap<i32, Vec<usize>>,
+    relief: &Raster<f32>,
+    flovec: &Raster<u8>,
+    fvslop: &Raster<f32>,
+    taspec: &Raster<f32>,
+    netw: &HashMap<i32, T>,
+    bieger2015_widths: bool,
+) -> Result<FlowpathCollection>
+where
+    T: LinkAttributes + Sync,
+{
+    if T::follows_topaz_d8() && (subwta.width, subwta.height) != (flovec.width, flovec.height) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "TOPAZ FLOVEC and SUBWTA dimensions differ",
+        ));
+    }
     let mut topaz_ids: Vec<i32> = subwta_indices
         .keys()
         .filter(|&&topaz_id| topaz_id % 10 == 4)
@@ -292,73 +325,133 @@ where
         .collect();
     topaz_ids.sort();
 
-    let flowpaths: Vec<Flowpath> = topaz_ids
+    let flowpaths = topaz_ids
         .into_par_iter()
-        .map(|topaz_id| {
-            walk_channel(
-                topaz_id,
-                subwta_indices
-                    .get(&topaz_id)
-                    .expect("missing indices for topaz_id"),
-                &subwta,
-                &relief,
-                &flovec,
-                &fvslop,
-                &taspec,
-                netw[&topaz_id].get_areaup(),
-                netw[&topaz_id].get_order(),
+        .map(|id| {
+            let cells = &subwta_indices[&id];
+            let ordered = if T::follows_topaz_d8() {
+                topaz_path(id, cells, subwta, flovec)?
+            } else {
+                // Preserve the published WBT calculation for this TOPAZ-only release.
+                let elevations: HashMap<_, _> =
+                    cells.iter().map(|&i| (i, relief.data[i])).collect();
+                let mut sorted: Vec<_> = elevations.into_iter().collect();
+                sorted.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+                sorted.into_iter().map(|(i, _)| i).collect()
+            };
+            let link = &netw[&id];
+            Ok(channel_from_path(
+                id,
+                ordered,
+                subwta,
+                relief,
+                fvslop,
+                taspec,
+                link.get_areaup(),
+                link.get_order(),
                 bieger2015_widths,
-            )
+            ))
         })
-        .collect();
-
-    FlowpathCollection {
-        flowpaths: flowpaths,
+        .collect::<Result<Vec<_>>>()?;
+    Ok(FlowpathCollection {
+        flowpaths,
         subflows: None,
-    }
+    })
 }
 
-#[allow(dead_code)]
+// Equal relief is common on flats. Only the directed raster path defines
+// consecutive channel cells. A row-major tie break can still skip a bend.
+fn topaz_path(
+    id: i32,
+    cells: &[usize],
+    grid: &Raster<i32>,
+    flow: &Raster<u8>,
+) -> Result<Vec<usize>> {
+    let invalid = || {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!(
+                "TOPAZ channel {id} must form one connected D8 path ({} cells)",
+                cells.len()
+            ),
+        )
+    };
+    let next = |i: usize| {
+        let &(dx, dy) = PATHS.get(&(flow.data[i] as i32))?;
+        let (x, y) = grid.index_to_xy(i);
+        let (x, y) = (x.checked_add_signed(dx)?, y.checked_add_signed(dy)?);
+        if x >= grid.width || y >= grid.height {
+            return None;
+        }
+        let j = grid.xy_to_index(x, y);
+        (grid.data[j] == id).then_some(j)
+    };
+    let downstream: HashSet<_> = cells.iter().copied().filter_map(next).collect();
+    let mut heads = cells.iter().copied().filter(|i| !downstream.contains(i));
+    let mut current = heads.next().ok_or_else(invalid)?;
+    if heads.next().is_some() {
+        return Err(invalid());
+    }
+    let mut path = Vec::with_capacity(cells.len());
+    loop {
+        if path.len() == cells.len() {
+            return Err(invalid());
+        }
+        path.push(current);
+        match next(current) {
+            Some(j) => current = j,
+            None => break,
+        }
+    }
+    if path.len() != cells.len() {
+        return Err(invalid());
+    }
+    Ok(path)
+}
+
 pub fn walk_channel(
     topaz_id: i32,
     indices: &Vec<usize>,
     subwta: &Raster<i32>,
     relief: &Raster<f32>,
-    _flovec: &Raster<u8>,
+    flovec: &Raster<u8>,
     fvslop: &Raster<f32>,
     taspec: &Raster<f32>,
     areaup: f64,
     order: i32,
     bieger2015_widths: bool,
 ) -> Flowpath {
-    // get hashset of indices of topaz_id
-    assert!(
-        !indices.is_empty(),
-        "indices.len() == 0 for topaz_id: {}",
-        topaz_id
-    );
+    let sorted_indices =
+        topaz_path(topaz_id, indices, subwta, flovec).expect("invalid TOPAZ channel");
+    channel_from_path(
+        topaz_id,
+        sorted_indices,
+        subwta,
+        relief,
+        fvslop,
+        taspec,
+        areaup,
+        order,
+        bieger2015_widths,
+    )
+}
 
+/// Shared hydraulic geometry after the backend has established head-to-tail order.
+pub(crate) fn channel_from_path(
+    topaz_id: i32,
+    sorted_indices: Vec<usize>,
+    subwta: &Raster<i32>,
+    relief: &Raster<f32>,
+    fvslop: &Raster<f32>,
+    taspec: &Raster<f32>,
+    areaup: f64,
+    order: i32,
+    bieger2015_widths: bool,
+) -> Flowpath {
     let cellsize = subwta.cellsize;
-
-    // build hashmap of indices and elevations
-    let mut elevs_d: HashMap<usize, f64> = HashMap::new();
-    for i in indices {
-        elevs_d.insert(*i, relief.data[*i] as f64);
-    }
-
-    // build Vec<i32> of indices in descending order of elevation
-    let mut indices_elevs: Vec<_> = elevs_d.iter().collect();
-    indices_elevs.sort_by(|a, b| b.1.partial_cmp(a.1).unwrap_or(std::cmp::Ordering::Equal));
-
-    let sorted_indices: Vec<usize> = indices_elevs
-        .clone()
-        .into_iter()
-        .map(|(index, _)| *index)
-        .collect();
-    let elevs: Vec<f64> = indices_elevs
-        .clone()
-        .into_iter()
-        .map(|(_, elev)| *elev)
+    let elevs: Vec<f64> = sorted_indices
+        .iter()
+        .map(|&i| relief.data[i] as f64)
         .collect();
     let elevation: f64 = elevs[0];
 
@@ -390,7 +483,7 @@ pub fn walk_channel(
         aspect += 360.0; // ensure aspect is in [0, 360) range
     }
 
-    let (centroid_x, centroid_y) = subwta.centroid_of(indices);
+    let (centroid_x, centroid_y) = subwta.centroid_of(&sorted_indices);
 
     let (x_usize, y_usize) = subwta.index_to_xy(sorted_indices[0]);
     let head = (x_usize as i32, y_usize as i32);
@@ -629,7 +722,26 @@ pub fn walk_flowpath(
 
 #[cfg(test)]
 mod tests {
-    use super::{compute_channel_slope_scalar, MIN_CHANNEL_SLOPE_SCALAR};
+    use super::{compute_channel_slope_scalar, topaz_path, Raster, MIN_CHANNEL_SLOPE_SCALAR};
+
+    #[test]
+    fn topaz_path_rejects_broken_links_and_cycles() {
+        let root = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/watershed_abstraction/mdobre-scarce-belch/dem/topaz/"
+        );
+        let grid = Raster::<i32>::read(&format!("{root}SUBWTA.ARC")).unwrap();
+        let mut flow = Raster::<u8>::read(&format!("{root}FLOVEC.ARC")).unwrap();
+        let cells = &grid.indices_map()[&134];
+        for (index, direction) in [(30037, 0), (30037, 6), (30029, 6)] {
+            let saved = flow.data[index];
+            flow.data[index] = direction;
+            let error = topaz_path(134, cells, &grid, &flow).unwrap_err();
+            assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+            assert!(error.to_string().contains("134"));
+            flow.data[index] = saved;
+        }
+    }
 
     #[test]
     fn compute_channel_slope_scalar_returns_ratio_for_positive_drop() {

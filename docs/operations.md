@@ -148,3 +148,32 @@ The 2026-09-09 centroid correction replaces two-corner geographic interpolation 
 Saved run tables are not migrated by installing binaries. Before repairing a run, preserve the previous metadata and generated inputs, regenerate abstraction through the normal workflow, and rebuild dependent location-based inputs (including WEPP soil preparation). Compare exported longitude/latitude against the source raster affine transform plus an independent CRS transformation. A successful binary invocation alone does not repair existing model inputs.
 
 For the Portland incident, the raster sampler's separate corner-rounding behavior is not changed by this release. Never compensate for centroid displacement by changing bedrock raster classes.
+
+## TOPAZ channel order and release provenance
+
+The TOPAZ watershed reader follows the FLOVEC directions within each SUBWTA
+channel from its only head to its tail. A disconnected or cyclic channel
+fails with its ID. Single-cell channels retain one cell length. The WBT
+backend has a separate ordering policy.
+
+On the mdobre-scarce-belch fixture, sorting by relief gave channel 134
+lengths from 619.706 to 771.443 m in 16 separate runs of the 27f4e19
+release. Equal Float32 elevations inherited randomized hash iteration order.
+The 20 cells form 15 axial and four diagonal 30 m steps, giving 619.706 m.
+The channel length also affects adjacent hillslope geometry. Regenerate
+the abstraction and dependent inputs to correct a saved run.
+
+Run `cargo test --release --locked --test topaz_channel_order` with an isolated
+target. To check repeatability, copy each mdobre fixture's dem directory into
+fresh run directories and invoke `abstract_watershed RUN --skip-flowpaths
+--ncpu N` with N of 1 and 4. Compare the entire watershed output directories.
+Repeat without the skip flag on mdobre-scarce-belch.
+
+The WEPPpy installer invokes `python3 tools/release_sidecars.py stage ROOT`
+on the complete staged release, then `check ROOT` to verify exact metadata.
+Each bin/NAME.json uses peridot-binary-release-metadata-v1 and binds the
+program role, features, version, byte count and SHA-256 to the source
+commit, Cargo.lock digest and compiler recorded in release.json.
+The manifest includes each sidecar SHA-256. Only abstract_watershed
+advertises channel_order = topaz_d8_v1. Run
+`python3 -B tools/test_release_sidecars.py` for rejection and replay checks.

@@ -138,7 +138,11 @@ pub fn write_network(
     network: &HashMap<i32, HashSet<i32>>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mut network_str: Vec<String> = Vec::new();
-    for (key, value) in network.iter() {
+    let mut keys: Vec<_> = network.keys().collect();
+    keys.sort_unstable();
+    for key in keys {
+        let mut value: Vec<_> = network[key].iter().collect();
+        value.sort_unstable();
         let value_str = value
             .into_iter()
             .map(|x| x.to_string())

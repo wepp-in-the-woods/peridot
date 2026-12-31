@@ -1009,7 +1009,9 @@ impl FlowpathCollection {
         let mut centroid_lat: Vec<f64> = Vec::new();
 
         if let Some(subflows_map) = &self.subflows {
-            for (topaz_id, subflow_collection) in subflows_map {
+            let mut groups: Vec<_> = subflows_map.iter().collect();
+            groups.sort_unstable_by_key(|(id, _)| **id);
+            for (topaz_id, subflow_collection) in groups {
                 for fp in &subflow_collection.flowpaths {
                     let (lon, lat) = projector.convert(fp.centroid_px.0, fp.centroid_px.1)?;
                     topaz_ids.push(*topaz_id);
